@@ -17,12 +17,11 @@ def build_structural_ts_model(
     """
     Build structural time series model for demand.
     
-    Model structure:
-    D_t = T_t + S_t + ε_t
+    Model: D_t = μ + S_t + ε_t
     
     where:
-      T_t = trend component (exponential smoothing)
-      S_t = seasonal component
+      μ = mean demand level (unknown)
+      S_t = seasonal component (repeating pattern)
       ε_t = observation noise
     
     Parameters
@@ -42,19 +41,14 @@ def build_structural_ts_model(
     std_demand = demand_data.std()
     
     with pm.Model() as model:
-        # --- Priors ---
+        # --- Level (mean demand) ---
+        mu = pm.Normal("mu", mu=mean_demand, sigma=std_demand * 0.3)
         
-        # Trend smoothing: favor slower trends (concentrated near 0.5-0.8)
-        alpha = pm.Beta("alpha", alpha=8, beta=2)
-        
-        # Seasonal component variance
+        # --- Seasonal component variance ---
         sigma_seasonal = pm.HalfNormal("sigma_seasonal", sigma=std_demand * 0.5)
         
-        # Observation noise
+        # --- Observation noise ---
         sigma_obs = pm.HalfNormal("sigma_obs", sigma=std_demand)
-        
-        # Initial trend level
-        trend_init = pm.Normal("trend_init", mu=mean_demand, sigma=std_demand * 0.2)
         
         # --- Seasonal pattern (repeating annually) ---
         seasonal_pattern = pm.Normal(
@@ -64,36 +58,21 @@ def build_structural_ts_model(
             shape=seasonality_period
         )
         
-        # --- Trend evolution (exponential smoothing) ---
-        # T_t = alpha * T_{t-1} + (1 - alpha) * (D_{t-1} - S_{t-1})
-        trend = np.zeros(n_obs)
-        trend[0] = trend_init
-        
-        for t in range(1, n_obs):
-            seasonal_idx = (t - 1) % seasonality_period
-            seasonal_prev = seasonal_pattern[seasonal_idx]
-            
-            # Exponential smoothing: new trend is weighted avg of prev trend
-            # and deseasonalized demand
-            trend[t] = (
-                alpha * trend[t - 1] + 
-                (1 - alpha) * (demand_data[t - 1] - seasonal_prev)
-            )
-        
-        # Convert to shared variable for efficiency (optional)
-        trend = pm.Deterministic("trend", trend)
-        
         # --- Seasonal component (repeating pattern) ---
+        seasonal_indices = np.arange(n_obs) % seasonality_period
         seasonal = pm.Deterministic(
             "seasonal",
-            seasonal_pattern[np.arange(n_obs) % seasonality_period]
+            seasonal_pattern[seasonal_indices]
         )
         
         # --- Observation model ---
-        mu = trend + seasonal
+        # Simple structure: μ + S_t + ε_t
+        # This is more stable for MCMC sampling than trend-based approaches
+        expected_demand = mu + seasonal
+        
         likelihood = pm.Normal(
             "demand_obs",
-            mu=mu,
+            mu=expected_demand,
             sigma=sigma_obs,
             observed=demand_data
         )
